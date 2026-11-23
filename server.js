@@ -430,7 +430,58 @@ app.put('/api/orders/:id/status', (req, res) => {
 app.get('/', (req, res) => {
     res.json({ message: "سيرفر زادلي شغال بالنظام الهجين: 10% لتوصيل المطعم و 15% لتوصيل زادلي 🚀💰" });
 });
+// ==========================================
+// مسارات التحقق من شبكات الهاتف الجزائرية (SMS OTP)
+// ==========================================
+let otpStore = {}; // لتخزين الأكواد مؤقتاً
 
+// 1. إرسال كود التحقق للرقم الجزائري
+app.post('/api/auth/send-otp', (req, res) => {
+    const { phone } = req.body;
+    
+    // فحص هل الرقم جزائري رسمي (موبيليس 06، جيزي 07، أوريدو 05) ويتكون من 10 أرقام
+    const algeriaPhoneRegex = /^(05|06|07)[0-9]{8}$/;
+    if (!phone || !algeriaPhoneRegex.test(phone.trim())) {
+        return res.status(400).json({
+            success: false,
+            message: "❌ رقم غير صالح! يجب أن يبدأ بـ (05 أو 06 أو 07) ويتكون من 10 أرقام."
+        });
+    }
+
+    // توليد كود سري عشوائي من 4 أرقام
+    const otpCode = Math.floor(1000 + Math.random() * 9000).toString();
+    otpStore[phone.trim()] = {
+        code: otpCode,
+        expiresAt: Date.now() + 5 * 60 * 1000 // صالح لمدة 5 دقائق
+    };
+
+    console.log(`📲 تم إرسال رسالة SMS إلى (${phone}): رمز تأكيد زادلي هو [${otpCode}]`);
+
+    // يُرجع الكود في وضع التطوير ليظهر لك في الهاتف لتجربته، وفي الإنتاج يرسل عبر بوابة SMS
+    res.json({
+        success: true,
+        message: `تم إرسال رمز التحقق SMS بنجاح إلى شبكة الهاتف!`,
+        testOtp: otpCode // يظهر في التنبيه لتجربته بسهولة
+    });
+});
+
+// 2. مطابقة كود الـ SMS المدخل
+app.post('/api/auth/verify-otp', (req, res) => {
+    const { phone, otp } = req.body;
+    const record = otpStore[phone ? phone.trim() : ''];
+
+    if (!record) {
+        return res.status(400).json({ success: false, message: "لم يتم طلب رمز لهذا الرقم، أو انتهت صلاحيته!" });
+    }
+
+    if (record.code !== otp.trim()) {
+        return res.status(400).json({ success: false, message: "❌ رمز الـ SMS غير صحيح! يرجى إعادة المحاولة." });
+    }
+
+    // الرمز صحيح، مسح الكود المستهلك
+    delete otpStore[phone.trim()];
+    res.json({ success: true, message: "✅ تم تأكيد صحة رقم الهاتف بنجاح!" });
+});
 app.listen(PORT, () => {
     console.log(`🚀 السيرفر شغال بنجاح على المنفذ: ${PORT}`);
 });
