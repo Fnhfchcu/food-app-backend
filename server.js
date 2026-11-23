@@ -31,7 +31,6 @@ function writeDB(data) {
     fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
 }
 
-// دالة فحص الشهر الأول المجاني للسائق (30 يوماً من تاريخ التسجيل)
 function isDriverInFreeMonth(driverCreatedAt) {
     if (!driverCreatedAt) return true;
     const regDate = new Date(driverCreatedAt);
@@ -79,21 +78,13 @@ const defaultMeals = [
     }
 ];
 
-// ==========================================
-// 1. مسار لوحة الإدارة
-// ==========================================
 app.get('/admin', (req, res) => {
     const adminPath = path.join(__dirname, 'admin.html');
-    if (fs.existsSync(adminPath)) {
-        res.sendFile(adminPath);
-    } else {
-        res.send("لوحة الإدارة: تأكد من رفع ملف admin.html بجانب server.js");
-    }
+    if (fs.existsSync(adminPath)) res.sendFile(adminPath);
+    else res.send("لوحة الإدارة: يرجى رفع ملف admin.html");
 });
 
-// ==========================================
-// 2. الحسابات وتسجيل الدخول
-// ==========================================
+// الحسابات والتسجيل
 app.post('/api/auth/register', async (req, res) => {
     try {
         const { name, phone, password, role, extraInfo } = req.body;
@@ -113,11 +104,7 @@ app.post('/api/auth/register', async (req, res) => {
             password: hashedPassword,
             role: assignedRole,
             isApproved: isApproved,
-            wallet: {
-                balance: 0, // رصيد المحفظة المشحون ببريدي موب
-                totalEarned: 0,
-                totalOrders: 0
-            },
+            wallet: { balance: 0, totalEarned: 0, totalOrders: 0 },
             extraInfo: extraInfo || {},
             createdAt: new Date().toISOString()
         };
@@ -198,26 +185,17 @@ app.post('/api/auth/google-login', async (req, res) => {
         }
 
         const token = jwt.sign({ id: user.id, name: user.name, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
-        res.json({
-            success: true,
-            token,
-            user: { id: user.id, name: user.name, phone: user.phone, role: user.role }
-        });
+        res.json({ success: true, token, user: { id: user.id, name: user.name, phone: user.phone, role: user.role } });
     } catch (err) {
         res.status(500).json({ success: false, message: "فشل الدخول بـ Google: " + err.message });
     }
 });
 
-// ==========================================
-// 3. المحرك المالي وشحن الرصيد بـ BaridiMob
-// ==========================================
-
-// مسار إرسال وصل شحن الرصيد من طرف السائق أو المطعم
+// شحن المحفظة
 app.post('/api/wallet/topup', (req, res) => {
     try {
         const { phone, amount, transactionId, receiptImage } = req.body;
         const db = readDB();
-
         const user = db.users.find(u => u.phone === phone);
         if (!user) return res.status(404).json({ success: false, message: "المستخدم غير موجود!" });
 
@@ -236,79 +214,60 @@ app.post('/api/wallet/topup', (req, res) => {
 
         db.topups.unshift(newTopup);
         writeDB(db);
-
-        res.status(201).json({
-            success: true,
-            message: "تم إرسال وصل بريدي موب بنجاح! سيتم شحن رصيدك فور مراجعة الإدارة للتحويل."
-        });
+        res.status(201).json({ success: true, message: "تم إرسال وصل بريدي موب بنجاح!" });
     } catch (err) {
         res.status(500).json({ success: false, message: "فشل إرسال طلب الشحن" });
     }
 });
 
-// جلب رصيد المحفظة الحالي
 app.get('/api/wallet/balance/:phone', (req, res) => {
     const db = readDB();
     const user = db.users.find(u => u.phone === req.params.phone);
     if (!user) return res.status(404).json({ success: false, message: "غير موجود" });
-
     res.json({
         balance: (user.wallet && user.wallet.balance) ? user.wallet.balance : 0,
         isPromoActive: user.role === 'driver' ? isDriverInFreeMonth(user.createdAt) : false
     });
 });
 
-// ==========================================
-// 4. مسارات لوحة الإدارة (Admin)
-// ==========================================
-
+// الإدارة
 app.get('/api/admin/pending-users', (req, res) => {
     const db = readDB();
-    const pending = db.users.filter(u => u.isApproved === false);
-    res.json({ count: pending.length, pendingUsers: pending });
+    res.json({ count: db.users.filter(u => u.isApproved === false).length, pendingUsers: db.users.filter(u => u.isApproved === false) });
 });
 
 app.put('/api/admin/approve-user/:id', (req, res) => {
     const userId = parseInt(req.params.id);
     const db = readDB();
     const user = db.users.find(u => u.id === userId);
-    if (!user) return res.status(404).json({ success: false, message: "المستخدم غير موجود" });
-
+    if (!user) return res.status(404).json({ success: false, message: "غير موجود" });
     user.isApproved = true;
     writeDB(db);
     res.json({ success: true, message: `تم تفعيل حساب ${user.name} بنجاح! ✅` });
 });
 
-// جلب طلبات شحن بريدي موب بانتظار التأكيد
 app.get('/api/admin/pending-topups', (req, res) => {
     const db = readDB();
-    const pending = db.topups.filter(t => t.status === 'pending');
-    res.json({ count: pending.length, topups: pending });
+    res.json({ count: db.topups.filter(t => t.status === 'pending').length, topups: db.topups.filter(t => t.status === 'pending') });
 });
 
-// تأكيد وصول الأموال وشحن رصيد المحفظة
 app.put('/api/admin/approve-topup/:id', (req, res) => {
     const topupId = parseInt(req.params.id);
     const db = readDB();
     const topup = db.topups.find(t => t.id === topupId);
-    if (!topup) return res.status(404).json({ success: false, message: "طلب الشحن غير موجود!" });
+    if (!topup) return res.status(404).json({ success: false, message: "غير موجود" });
 
     const user = db.users.find(u => u.phone === topup.phone);
     if (user) {
         if (!user.wallet) user.wallet = { balance: 0 };
         user.wallet.balance = (user.wallet.balance || 0) + topup.amount;
     }
-
     topup.status = 'approved';
     writeDB(db);
-
-    res.json({ success: true, message: `تم شحن ${topup.amount} د.ج في محفظة الكابتن ${topup.userName} بنجاح! 💳✅` });
+    res.json({ success: true, message: `تم شحن الرصيد بنجاح! 💳✅` });
 });
 
-// ==========================================
-// 5. المنيو والطلبات (مع حساب نسب 15% و 10%)
-// ==========================================
-
+// المنيو
 app.get('/api/meals', (req, res) => {
     const db = readDB();
     if (!db.meals || db.meals.length === 0) {
@@ -339,28 +298,39 @@ app.post('/api/meals', (req, res) => {
 
         db.meals.unshift(newMeal);
         writeDB(db);
-        res.status(201).json({ success: true, message: "تمت إضافة الوجبة للمنيو بنجاح!", meal: newMeal });
+        res.status(201).json({ success: true, message: "تمت إضافة الوجبة للمنيو!", meal: newMeal });
     } catch (err) {
         res.status(500).json({ success: false, message: "فشل إضافة الوجبة" });
     }
 });
 
+// ==========================================
+// 5. الطلبات والنموذج المالي الهجين المزدوج
+// ==========================================
+
 app.post('/api/orders', (req, res) => {
-    const { customerName, phone, mealName, address, totalPrice, restaurantPhone } = req.body;
+    const { customerName, phone, mealName, address, totalPrice, restaurantPhone, deliveryType } = req.body;
     const db = readDB();
 
     const rawMealPrice = parseInt(totalPrice) || 750;
     const deliveryFee = 200;
     const totalCashToCollect = rawMealPrice + deliveryFee;
 
-    // نسبة المطعم: 15% عمولة المنصة و 85% للمطعم
-    const platformFromRestaurant = Math.round(rawMealPrice * 0.15);
-    const restaurantNet = rawMealPrice - platformFromRestaurant;
+    // 🎯 الحسبة المالية المزدوجة:
+    // إذا كان توصيل عمال المحل الذاتي: 10% للمنصة و 90% للمطعم + أجر التوصيل للمطعم وعماله
+    // إذا كان توصيل كباتن زادلي: 15% للمنصة و 85% للمطعم
+    const isSelfDelivery = (deliveryType === 'restaurant_fleet');
+    const commissionRate = isSelfDelivery ? 0.10 : 0.15; // 10% أو 15%
+    const platformFromRestaurant = Math.round(rawMealPrice * commissionRate);
+    const restaurantNet = isSelfDelivery 
+        ? (rawMealPrice - platformFromRestaurant) + deliveryFee // المطعم يأخذ 90% + أجر التوصيل لعامله
+        : (rawMealPrice - platformFromRestaurant);             // المطعم يأخذ 85% فقط
 
     const pickupCode = Math.floor(1000 + Math.random() * 9000).toString();
 
     const newOrder = {
         orderId: db.orders.length + 1,
+        deliveryType: deliveryType || 'zadly_fleet', // 'restaurant_fleet' أو 'zadly_fleet'
         pickupCode: pickupCode,
         customerName,
         phone,
@@ -370,12 +340,13 @@ app.post('/api/orders', (req, res) => {
         financials: {
             rawMealPrice: `${rawMealPrice} د.ج`,
             restaurantNet: `${restaurantNet} د.ج`,
-            restaurantCommission: `${platformFromRestaurant} د.ج`,
+            restaurantCommission: `${platformFromRestaurant} د.ج (نسبة ${(commissionRate * 100).round()}%)`,
             deliveryFee: `${deliveryFee} د.ج`,
-            totalCash: `${totalCashToCollect} د.ج`
+            totalCash: `${totalCashToCollect} د.ج`,
+            isSelfDelivery: isSelfDelivery
         },
         restaurantPhone: restaurantPhone || "0550112233",
-        assignedDriver: null,
+        assignedDriver: isSelfDelivery ? { name: "عامل توصيل المطعم", phone: restaurantPhone || "0550112233" } : null,
         driverFinancials: null,
         status: "قيد التحضير في المطبخ 👨‍🍳",
         time: new Date().toLocaleTimeString('ar-DZ')
@@ -384,7 +355,7 @@ app.post('/api/orders', (req, res) => {
     db.orders.push(newOrder);
     writeDB(db);
 
-    res.status(201).json({ success: true, message: "تم تسجيل الطلب وحساب النسبة المالية!", order: newOrder });
+    res.status(201).json({ success: true, message: "تم تسجيل الطلب وحساب النسبة المالية بدقة!", order: newOrder });
 });
 
 app.get('/api/orders', (req, res) => {
@@ -392,6 +363,7 @@ app.get('/api/orders', (req, res) => {
     res.json({ orders: db.orders });
 });
 
+// التحقق من كود الاستلام (خاص بكباتن زادلي الأحرار فقط)
 app.put('/api/orders/:id/pickup-verify', (req, res) => {
     const orderId = parseInt(req.params.id);
     const { enteredCode, driverName, driverPhone } = req.body;
@@ -408,7 +380,6 @@ app.put('/api/orders/:id/pickup-verify', (req, res) => {
     const isFreeMonth = isDriverInFreeMonth(driver ? driver.createdAt : null);
 
     const deliveryFee = 200;
-    // الشهر الأول 0%، بعده 10%
     const driverCommission = isFreeMonth ? 0 : Math.round(deliveryFee * 0.10);
     const driverNet = deliveryFee - driverCommission;
 
@@ -442,7 +413,6 @@ app.put('/api/orders/:id/status', (req, res) => {
 
     order.status = newStatus;
 
-    // عند اكتمال تسليم الوجبة بنجاح: خصم عمولة السائق من محفظته المشحونة مسبقاً
     if (newStatus.includes("تسليم") && order.driverFinancials) {
         const comm = parseInt(order.driverFinancials.driverCommission) || 0;
         if (comm > 0 && order.assignedDriver) {
@@ -458,7 +428,7 @@ app.put('/api/orders/:id/status', (req, res) => {
 });
 
 app.get('/', (req, res) => {
-    res.json({ message: "سيرفر زادلي المالي المطور شغال بنظام تحويلات BaridiMob والمحافظ الرقمية 🚀💳" });
+    res.json({ message: "سيرفر زادلي شغال بالنظام الهجين: 10% لتوصيل المطعم و 15% لتوصيل زادلي 🚀💰" });
 });
 
 app.listen(PORT, () => {
