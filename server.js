@@ -84,7 +84,64 @@ app.get('/admin', (req, res) => {
     else res.send("لوحة الإدارة: يرجى رفع ملف admin.html");
 });
 
-// الحسابات والتسجيل
+// مخزن مؤقت لأكواد الـ SMS
+let otpStore = {};
+
+// ==========================================
+// مسارات التحقق من الهاتف وإرسال SMS OTP
+// ==========================================
+
+// 1. مسار إرسال كود الـ SMS
+app.post('/api/auth/send-otp', (req, res) => {
+    const { phone } = req.body;
+    
+    // فحص شبكات الجزائر: موبيليس 06، جيزي 07، أوريدو 05 (10 أرقام)
+    const algeriaPhoneRegex = /^(05|06|07)[0-9]{8}$/;
+    if (!phone || !algeriaPhoneRegex.test(phone.trim())) {
+        return res.status(400).json({
+            success: false,
+            message: "❌ رقم غير صالح! يجب أن يبدأ بـ (05 أو 06 أو 07) ويتكون من 10 أرقام."
+        });
+    }
+
+    // توليد كود تحقق عشوائي من 4 أرقام
+    const otpCode = Math.floor(1000 + Math.random() * 9000).toString();
+    otpStore[phone.trim()] = {
+        code: otpCode,
+        expiresAt: Date.now() + 5 * 60 * 1000
+    };
+
+    console.log(`📲 [SMS OTP] تم إرسال رسالة إلى (${phone}): رمز تأكيد زادلي هو [${otpCode}]`);
+
+    res.json({
+        success: true,
+        message: "تم إرسال رمز التحقق SMS بنجاح!",
+        testOtp: otpCode // يظهر في التطبيق للتجربة الفورية
+    });
+});
+
+// 2. مسار مطابقة كود الـ SMS
+app.post('/api/auth/verify-otp', (req, res) => {
+    const { phone, otp } = req.body;
+    const cleanPhone = phone ? phone.trim() : '';
+    const record = otpStore[cleanPhone];
+
+    if (!record) {
+        return res.status(400).json({ success: false, message: "انتهت صلاحية الرمز، يرجى طلب رمز جديد!" });
+    }
+
+    if (record.code !== otp.trim()) {
+        return res.status(400).json({ success: false, message: "❌ رمز الـ SMS غير صحيح! تأكد من الرمز." });
+    }
+
+    delete otpStore[cleanPhone];
+    res.json({ success: true, message: "✅ تم تأكيد صحة رقم الهاتف بنجاح!" });
+});
+
+// ==========================================
+// مسارات الحسابات والأمان
+// ==========================================
+
 app.post('/api/auth/register', async (req, res) => {
     try {
         const { name, phone, password, role, extraInfo } = req.body;
@@ -304,10 +361,7 @@ app.post('/api/meals', (req, res) => {
     }
 });
 
-// ==========================================
-// 5. الطلبات والنموذج المالي الهجين المزدوج
-// ==========================================
-
+// الطلبات والنموذج الهجين
 app.post('/api/orders', (req, res) => {
     const { customerName, phone, mealName, address, totalPrice, restaurantPhone, deliveryType } = req.body;
     const db = readDB();
@@ -316,21 +370,18 @@ app.post('/api/orders', (req, res) => {
     const deliveryFee = 200;
     const totalCashToCollect = rawMealPrice + deliveryFee;
 
-    // 🎯 الحسبة المالية المزدوجة:
-    // إذا كان توصيل عمال المحل الذاتي: 10% للمنصة و 90% للمطعم + أجر التوصيل للمطعم وعماله
-    // إذا كان توصيل كباتن زادلي: 15% للمنصة و 85% للمطعم
     const isSelfDelivery = (deliveryType === 'restaurant_fleet');
-    const commissionRate = isSelfDelivery ? 0.10 : 0.15; // 10% أو 15%
+    const commissionRate = isSelfDelivery ? 0.10 : 0.15;
     const platformFromRestaurant = Math.round(rawMealPrice * commissionRate);
     const restaurantNet = isSelfDelivery 
-        ? (rawMealPrice - platformFromRestaurant) + deliveryFee // المطعم يأخذ 90% + أجر التوصيل لعامله
-        : (rawMealPrice - platformFromRestaurant);             // المطعم يأخذ 85% فقط
+        ? (rawMealPrice - platformFromRestaurant) + deliveryFee
+        : (rawMealPrice - platformFromRestaurant);
 
     const pickupCode = Math.floor(1000 + Math.random() * 9000).toString();
 
     const newOrder = {
         orderId: db.orders.length + 1,
-        deliveryType: deliveryType || 'zadly_fleet', // 'restaurant_fleet' أو 'zadly_fleet'
+        deliveryType: deliveryType || 'zadly_fleet',
         pickupCode: pickupCode,
         customerName,
         phone,
@@ -363,7 +414,6 @@ app.get('/api/orders', (req, res) => {
     res.json({ orders: db.orders });
 });
 
-// التحقق من كود الاستلام (خاص بكباتن زادلي الأحرار فقط)
 app.put('/api/orders/:id/pickup-verify', (req, res) => {
     const orderId = parseInt(req.params.id);
     const { enteredCode, driverName, driverPhone } = req.body;
@@ -428,60 +478,9 @@ app.put('/api/orders/:id/status', (req, res) => {
 });
 
 app.get('/', (req, res) => {
-    res.json({ message: "سيرفر زادلي شغال بالنظام الهجين: 10% لتوصيل المطعم و 15% لتوصيل زادلي 🚀💰" });
-});
-// ==========================================
-// مسارات التحقق من شبكات الهاتف الجزائرية (SMS OTP)
-// ==========================================
-let otpStore = {}; // لتخزين الأكواد مؤقتاً
-
-// 1. إرسال كود التحقق للرقم الجزائري
-app.post('/api/auth/send-otp', (req, res) => {
-    const { phone } = req.body;
-    
-    // فحص هل الرقم جزائري رسمي (موبيليس 06، جيزي 07، أوريدو 05) ويتكون من 10 أرقام
-    const algeriaPhoneRegex = /^(05|06|07)[0-9]{8}$/;
-    if (!phone || !algeriaPhoneRegex.test(phone.trim())) {
-        return res.status(400).json({
-            success: false,
-            message: "❌ رقم غير صالح! يجب أن يبدأ بـ (05 أو 06 أو 07) ويتكون من 10 أرقام."
-        });
-    }
-
-    // توليد كود سري عشوائي من 4 أرقام
-    const otpCode = Math.floor(1000 + Math.random() * 9000).toString();
-    otpStore[phone.trim()] = {
-        code: otpCode,
-        expiresAt: Date.now() + 5 * 60 * 1000 // صالح لمدة 5 دقائق
-    };
-
-    console.log(`📲 تم إرسال رسالة SMS إلى (${phone}): رمز تأكيد زادلي هو [${otpCode}]`);
-
-    // يُرجع الكود في وضع التطوير ليظهر لك في الهاتف لتجربته، وفي الإنتاج يرسل عبر بوابة SMS
-    res.json({
-        success: true,
-        message: `تم إرسال رمز التحقق SMS بنجاح إلى شبكة الهاتف!`,
-        testOtp: otpCode // يظهر في التنبيه لتجربته بسهولة
-    });
+    res.json({ message: "سيرفر زادلي شغال بنظام SMS OTP الجزائري والنموذج المالي الهجين 🚀📲" });
 });
 
-// 2. مطابقة كود الـ SMS المدخل
-app.post('/api/auth/verify-otp', (req, res) => {
-    const { phone, otp } = req.body;
-    const record = otpStore[phone ? phone.trim() : ''];
-
-    if (!record) {
-        return res.status(400).json({ success: false, message: "لم يتم طلب رمز لهذا الرقم، أو انتهت صلاحيته!" });
-    }
-
-    if (record.code !== otp.trim()) {
-        return res.status(400).json({ success: false, message: "❌ رمز الـ SMS غير صحيح! يرجى إعادة المحاولة." });
-    }
-
-    // الرمز صحيح، مسح الكود المستهلك
-    delete otpStore[phone.trim()];
-    res.json({ success: true, message: "✅ تم تأكيد صحة رقم الهاتف بنجاح!" });
-});
 app.listen(PORT, () => {
     console.log(`🚀 السيرفر شغال بنجاح على المنفذ: ${PORT}`);
 });
