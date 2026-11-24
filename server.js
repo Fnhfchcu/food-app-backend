@@ -10,10 +10,23 @@ const PORT = process.env.PORT || 5000;
 const JWT_SECRET = "super_secret_food_delivery_app_2026";
 const DB_FILE = path.join(__dirname, 'database.json');
 
+// 1. فتح جدار الحماية (CORS) بالكامل لمتصفح Chrome وتطبيقات الهاتف
 app.use(cors());
+app.use((req, res, next) => {
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization");
+    if (req.method === 'OPTIONS') {
+        return res.sendStatus(200);
+    }
+    next();
+});
+
+// إعدادات استقبال الصور والوثائق الكبيرة حتى 25 ميغابايت
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ limit: '25mb', extended: true }));
 
+// قراءة قاعدة البيانات
 function readDB() {
     if (!fs.existsSync(DB_FILE)) {
         const initialData = { users: [], orders: [], meals: [], topups: [] };
@@ -27,10 +40,12 @@ function readDB() {
     return parsed;
 }
 
+// حفظ البيانات
 function writeDB(data) {
     fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
 }
 
+// فحص الشهر الأول المجاني للسائق (30 يوماً من تاريخ التسجيل)
 function isDriverInFreeMonth(driverCreatedAt) {
     if (!driverCreatedAt) return true;
     const regDate = new Date(driverCreatedAt);
@@ -78,20 +93,21 @@ const defaultMeals = [
     }
 ];
 
+// مسار لوحة الإدارة أونلاين
 app.get('/admin', (req, res) => {
     const adminPath = path.join(__dirname, 'admin.html');
     if (fs.existsSync(adminPath)) res.sendFile(adminPath);
-    else res.send("لوحة الإدارة: يرجى رفع ملف admin.html");
+    else res.send("لوحة الإدارة: يرجى رفع ملف admin.html بجانب server.js");
 });
 
 // مخزن مؤقت لأكواد الـ SMS
 let otpStore = {};
 
 // ==========================================
-// مسارات التحقق من الهاتف وإرسال SMS OTP
+// 1. مسارات التحقق من الهاتف وشبكات الجزائر (SMS OTP)
 // ==========================================
 
-// 1. مسار إرسال كود الـ SMS
+// إرسال كود الـ SMS
 app.post('/api/auth/send-otp', (req, res) => {
     const { phone } = req.body;
     
@@ -104,11 +120,11 @@ app.post('/api/auth/send-otp', (req, res) => {
         });
     }
 
-    // توليد كود تحقق عشوائي من 4 أرقام
+    // توليد كود سري من 4 أرقام
     const otpCode = Math.floor(1000 + Math.random() * 9000).toString();
     otpStore[phone.trim()] = {
         code: otpCode,
-        expiresAt: Date.now() + 5 * 60 * 1000
+        expiresAt: Date.now() + 5 * 60 * 1000 // صالح لمدة 5 دقائق
     };
 
     console.log(`📲 [SMS OTP] تم إرسال رسالة إلى (${phone}): رمز تأكيد زادلي هو [${otpCode}]`);
@@ -116,11 +132,11 @@ app.post('/api/auth/send-otp', (req, res) => {
     res.json({
         success: true,
         message: "تم إرسال رمز التحقق SMS بنجاح!",
-        testOtp: otpCode // يظهر في التطبيق للتجربة الفورية
+        testOtp: otpCode // يظهر في واجهة التطبيق لتجربته بسهولة
     });
 });
 
-// 2. مسار مطابقة كود الـ SMS
+// مطابقة كود الـ SMS
 app.post('/api/auth/verify-otp', (req, res) => {
     const { phone, otp } = req.body;
     const cleanPhone = phone ? phone.trim() : '';
@@ -139,7 +155,7 @@ app.post('/api/auth/verify-otp', (req, res) => {
 });
 
 // ==========================================
-// مسارات الحسابات والأمان
+// 2. مسارات الحسابات والأمان
 // ==========================================
 
 app.post('/api/auth/register', async (req, res) => {
@@ -248,7 +264,10 @@ app.post('/api/auth/google-login', async (req, res) => {
     }
 });
 
-// شحن المحفظة
+// ==========================================
+// 3. المحفظة المالية وشحن BaridiMob
+// ==========================================
+
 app.post('/api/wallet/topup', (req, res) => {
     try {
         const { phone, amount, transactionId, receiptImage } = req.body;
@@ -287,7 +306,10 @@ app.get('/api/wallet/balance/:phone', (req, res) => {
     });
 });
 
-// الإدارة
+// ==========================================
+// 4. مسارات لوحة الإدارة (Admin)
+// ==========================================
+
 app.get('/api/admin/pending-users', (req, res) => {
     const db = readDB();
     res.json({ count: db.users.filter(u => u.isApproved === false).length, pendingUsers: db.users.filter(u => u.isApproved === false) });
@@ -324,7 +346,10 @@ app.put('/api/admin/approve-topup/:id', (req, res) => {
     res.json({ success: true, message: `تم شحن الرصيد بنجاح! 💳✅` });
 });
 
-// المنيو
+// ==========================================
+// 5. المنيو والطلبات (النموذج الهجين: 10% للمحل، 15% لزادلي)
+// ==========================================
+
 app.get('/api/meals', (req, res) => {
     const db = readDB();
     if (!db.meals || db.meals.length === 0) {
@@ -361,7 +386,6 @@ app.post('/api/meals', (req, res) => {
     }
 });
 
-// الطلبات والنموذج الهجين
 app.post('/api/orders', (req, res) => {
     const { customerName, phone, mealName, address, totalPrice, restaurantPhone, deliveryType } = req.body;
     const db = readDB();
@@ -370,6 +394,7 @@ app.post('/api/orders', (req, res) => {
     const deliveryFee = 200;
     const totalCashToCollect = rawMealPrice + deliveryFee;
 
+    // النموذج المالي الهجين: 10% للتوصيل الذاتي و 15% لتوصيل زادلي
     const isSelfDelivery = (deliveryType === 'restaurant_fleet');
     const commissionRate = isSelfDelivery ? 0.10 : 0.15;
     const platformFromRestaurant = Math.round(rawMealPrice * commissionRate);
@@ -478,7 +503,7 @@ app.put('/api/orders/:id/status', (req, res) => {
 });
 
 app.get('/', (req, res) => {
-    res.json({ message: "سيرفر زادلي شغال بنظام SMS OTP الجزائري والنموذج المالي الهجين 🚀📲" });
+    res.json({ message: "سيرفر زادلي شغال بنظام SMS OTP والنموذج الهجين ومحفظة BaridiMob 🚀💳" });
 });
 
 app.listen(PORT, () => {
