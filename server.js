@@ -26,7 +26,7 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ limit: '25mb', extended: true }));
 
-// قراءة قاعدة البيانات
+// قراءة قاعدة البيانات المحلية
 function readDB() {
     if (!fs.existsSync(DB_FILE)) {
         const initialData = { users: [], orders: [], meals: [], topups: [] };
@@ -104,10 +104,9 @@ app.get('/admin', (req, res) => {
 let otpStore = {};
 
 // ==========================================
-// 1. مسارات التحقق من الهاتف وشبكات الجزائر (SMS OTP)
+// 1. مسارات فحص شبكات الجزائر وإرسال SMS OTP
 // ==========================================
 
-// إرسال كود الـ SMS
 app.post('/api/auth/send-otp', (req, res) => {
     const { phone } = req.body;
     
@@ -124,7 +123,7 @@ app.post('/api/auth/send-otp', (req, res) => {
     const otpCode = Math.floor(1000 + Math.random() * 9000).toString();
     otpStore[phone.trim()] = {
         code: otpCode,
-        expiresAt: Date.now() + 5 * 60 * 1000 // صالح لمدة 5 دقائق
+        expiresAt: Date.now() + 5 * 60 * 1000
     };
 
     console.log(`📲 [SMS OTP] تم إرسال رسالة إلى (${phone}): رمز تأكيد زادلي هو [${otpCode}]`);
@@ -132,11 +131,10 @@ app.post('/api/auth/send-otp', (req, res) => {
     res.json({
         success: true,
         message: "تم إرسال رمز التحقق SMS بنجاح!",
-        testOtp: otpCode // يظهر في واجهة التطبيق لتجربته بسهولة
+        testOtp: otpCode
     });
 });
 
-// مطابقة كود الـ SMS
 app.post('/api/auth/verify-otp', (req, res) => {
     const { phone, otp } = req.body;
     const cleanPhone = phone ? phone.trim() : '';
@@ -347,7 +345,7 @@ app.put('/api/admin/approve-topup/:id', (req, res) => {
 });
 
 // ==========================================
-// 5. المنيو والطلبات (النموذج الهجين: 10% للمحل، 15% لزادلي)
+// 5. المنيو والوجبات
 // ==========================================
 
 app.get('/api/meals', (req, res) => {
@@ -386,15 +384,34 @@ app.post('/api/meals', (req, res) => {
     }
 });
 
+// ==========================================
+// 6. الطلبات ومعادلة التسعير (300 د.ج / 600 د.ج وسقف 30 كم)
+// ==========================================
+
 app.post('/api/orders', (req, res) => {
-    const { customerName, phone, mealName, address, totalPrice, restaurantPhone, deliveryType } = req.body;
+    const { customerName, phone, mealName, address, totalPrice, restaurantPhone, deliveryType, distance } = req.body;
     const db = readDB();
 
     const rawMealPrice = parseInt(totalPrice) || 750;
-    const deliveryFee = 200;
+    const dist = parseFloat(distance) || 3.0;
+
+    // 🛑 فحص سقف المسافة الأقصى (30 كم)
+    if (dist > 30) {
+        return res.status(400).json({
+            success: false,
+            message: "❌ المسافة تتجاوز 30 كم! خارج نطاق التوصيل لضمان جودة وحرارة الأكل."
+        });
+    }
+
+    // 🎯 تسعيرة التوصيل القطعية العادلة:
+    // حتى 10 كم 👈 300 د.ج (30 ألف)
+    // من 10 كم إلى 30 كم 👈 600 د.ج (60 ألف)
+    const deliveryFee = (dist > 10) ? 600 : 300;
     const totalCashToCollect = rawMealPrice + deliveryFee;
 
-    // النموذج المالي الهجين: 10% للتوصيل الذاتي و 15% لتوصيل زادلي
+    // 🎯 الحسبة المالية المزدوجة:
+    // توصيل عمال المحل: 10% عمولة للمنصة، والمطعم يأخذ 90% + أجر التوصيل لعامله
+    // توصيل كباتن زادلي: 15% عمولة للمنصة و 85% للمطعم
     const isSelfDelivery = (deliveryType === 'restaurant_fleet');
     const commissionRate = isSelfDelivery ? 0.10 : 0.15;
     const platformFromRestaurant = Math.round(rawMealPrice * commissionRate);
@@ -412,11 +429,12 @@ app.post('/api/orders', (req, res) => {
         phone,
         mealName,
         address,
+        distance: dist,
         totalPrice: `${totalCashToCollect} د.ج`,
         financials: {
             rawMealPrice: `${rawMealPrice} د.ج`,
             restaurantNet: `${restaurantNet} د.ج`,
-            restaurantCommission: `${platformFromRestaurant} د.ج (نسبة ${(commissionRate * 100).round()}%)`,
+            restaurantCommission: `${platformFromRestaurant} د.ج (نسبة ${(commissionRate * 100).toFixed(0)}%)`,
             deliveryFee: `${deliveryFee} د.ج`,
             totalCash: `${totalCashToCollect} د.ج`,
             isSelfDelivery: isSelfDelivery
@@ -431,7 +449,7 @@ app.post('/api/orders', (req, res) => {
     db.orders.push(newOrder);
     writeDB(db);
 
-    res.status(201).json({ success: true, message: "تم تسجيل الطلب وحساب النسبة المالية بدقة!", order: newOrder });
+    res.status(201).json({ success: true, message: "تم تسجيل الطلب وحساب التسعيرة والمسافة بدقة!", order: newOrder });
 });
 
 app.get('/api/orders', (req, res) => {
@@ -439,6 +457,7 @@ app.get('/api/orders', (req, res) => {
     res.json({ orders: db.orders });
 });
 
+// التحقق من كود الاستلام وحساب أجر ومستحقات السائق بدقة
 app.put('/api/orders/:id/pickup-verify', (req, res) => {
     const orderId = parseInt(req.params.id);
     const { enteredCode, driverName, driverPhone } = req.body;
@@ -454,7 +473,10 @@ app.put('/api/orders/:id/pickup-verify', (req, res) => {
     const driver = db.users.find(u => u.phone === driverPhone);
     const isFreeMonth = isDriverInFreeMonth(driver ? driver.createdAt : null);
 
-    const deliveryFee = 200;
+    // استخراج أجر التوصيل المسجل في الطلب (300 أو 600 د.ج)
+    const deliveryFee = parseInt(order.financials.deliveryFee) || 300;
+    
+    // عمولة المنصة: 0% في الشهر الأول، و 10% بعد انقضاء الشهر الأول
     const driverCommission = isFreeMonth ? 0 : Math.round(deliveryFee * 0.10);
     const driverNet = deliveryFee - driverCommission;
 
@@ -472,8 +494,8 @@ app.put('/api/orders/:id/pickup-verify', (req, res) => {
     res.json({
         success: true,
         message: isFreeMonth 
-            ? "✅ تم تأكيد الكود! (عرض الشهر الأول: أرباحك 100% بدون أي عمولة للمنصة 🎉)" 
-            : "✅ تم تأكيد الكود! (اقتطاع 10% عمولة المنصة)",
+            ? `✅ تم تأكيد الكود! (عرض الشهر الأول: أرباحك ${deliveryFee} د.ج كاملة بدون عمولة للمنصة 🎉)` 
+            : `✅ تم تأكيد الكود! (أجرتك الصافية ${driverNet} د.ج بعد خصم 10% للمنصة)`,
         order
     });
 });
@@ -488,6 +510,7 @@ app.put('/api/orders/:id/status', (req, res) => {
 
     order.status = newStatus;
 
+    // عند اكتمال تسليم الوجبة بنجاح: خصم عمولة السائق من رصيد محفظته المشحونة مسبقاً
     if (newStatus.includes("تسليم") && order.driverFinancials) {
         const comm = parseInt(order.driverFinancials.driverCommission) || 0;
         if (comm > 0 && order.assignedDriver) {
@@ -502,8 +525,9 @@ app.put('/api/orders/:id/status', (req, res) => {
     res.json({ success: true, order });
 });
 
+// فحص جاهزية السيرفر
 app.get('/', (req, res) => {
-    res.json({ message: "سيرفر زادلي شغال بنظام SMS OTP والنموذج الهجين ومحفظة BaridiMob 🚀💳" });
+    res.json({ message: "سيرفر زادلي شغال بنظام التسعير القطعي (300/600 د.ج) ونظام SMS OTP والمحفظة الرقمية 🚀💰" });
 });
 
 app.listen(PORT, () => {
