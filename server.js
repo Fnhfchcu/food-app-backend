@@ -10,23 +10,18 @@ const PORT = process.env.PORT || 5000;
 const JWT_SECRET = "super_secret_food_delivery_app_2026";
 const DB_FILE = path.join(__dirname, 'database.json');
 
-// 1. فتح جدار الحماية (CORS) بالكامل لمتصفح Chrome وتطبيقات الهاتف
 app.use(cors());
 app.use((req, res, next) => {
     res.header("Access-Control-Allow-Origin", "*");
     res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization");
-    if (req.method === 'OPTIONS') {
-        return res.sendStatus(200);
-    }
+    if (req.method === 'OPTIONS') return res.sendStatus(200);
     next();
 });
 
-// إعدادات استقبال الصور والوثائق الكبيرة حتى 25 ميغابايت
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ limit: '25mb', extended: true }));
 
-// قراءة قاعدة البيانات المحلية
 function readDB() {
     if (!fs.existsSync(DB_FILE)) {
         const initialData = { users: [], orders: [], meals: [], topups: [] };
@@ -40,12 +35,10 @@ function readDB() {
     return parsed;
 }
 
-// حفظ البيانات
 function writeDB(data) {
     fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
 }
 
-// فحص الشهر الأول المجاني للسائق (30 يوماً من تاريخ التسجيل)
 function isDriverInFreeMonth(driverCreatedAt) {
     if (!driverCreatedAt) return true;
     const regDate = new Date(driverCreatedAt);
@@ -93,74 +86,42 @@ const defaultMeals = [
     }
 ];
 
-// مسار لوحة الإدارة أونلاين
 app.get('/admin', (req, res) => {
     const adminPath = path.join(__dirname, 'admin.html');
     if (fs.existsSync(adminPath)) res.sendFile(adminPath);
     else res.send("لوحة الإدارة: يرجى رفع ملف admin.html بجانب server.js");
 });
 
-// مخزن مؤقت لأكواد الـ SMS
 let otpStore = {};
 
-// ==========================================
-// 1. مسارات فحص شبكات الجزائر وإرسال SMS OTP
-// ==========================================
-
+// التحقق من الهاتف SMS OTP
 app.post('/api/auth/send-otp', (req, res) => {
     const { phone } = req.body;
-    
-    // فحص شبكات الجزائر: موبيليس 06، جيزي 07، أوريدو 05 (10 أرقام)
     const algeriaPhoneRegex = /^(05|06|07)[0-9]{8}$/;
     if (!phone || !algeriaPhoneRegex.test(phone.trim())) {
-        return res.status(400).json({
-            success: false,
-            message: "❌ رقم غير صالح! يجب أن يبدأ بـ (05 أو 06 أو 07) ويتكون من 10 أرقام."
-        });
+        return res.status(400).json({ success: false, message: "❌ رقم غير صالح! يجب أن يبدأ بـ (05 أو 06 أو 07) ومكون من 10 أرقام." });
     }
-
-    // توليد كود سري من 4 أرقام
     const otpCode = Math.floor(1000 + Math.random() * 9000).toString();
-    otpStore[phone.trim()] = {
-        code: otpCode,
-        expiresAt: Date.now() + 5 * 60 * 1000
-    };
-
-    console.log(`📲 [SMS OTP] تم إرسال رسالة إلى (${phone}): رمز تأكيد زادلي هو [${otpCode}]`);
-
-    res.json({
-        success: true,
-        message: "تم إرسال رمز التحقق SMS بنجاح!",
-        testOtp: otpCode
-    });
+    otpStore[phone.trim()] = { code: otpCode, expiresAt: Date.now() + 5 * 60 * 1000 };
+    res.json({ success: true, message: "تم إرسال رمز التحقق SMS بنجاح!", testOtp: otpCode });
 });
 
 app.post('/api/auth/verify-otp', (req, res) => {
     const { phone, otp } = req.body;
     const cleanPhone = phone ? phone.trim() : '';
     const record = otpStore[cleanPhone];
-
-    if (!record) {
-        return res.status(400).json({ success: false, message: "انتهت صلاحية الرمز، يرجى طلب رمز جديد!" });
+    if (!record || record.code !== otp.trim()) {
+        return res.status(400).json({ success: false, message: "❌ رمز الـ SMS غير صحيح أو منتهي الصلاحية!" });
     }
-
-    if (record.code !== otp.trim()) {
-        return res.status(400).json({ success: false, message: "❌ رمز الـ SMS غير صحيح! تأكد من الرمز." });
-    }
-
     delete otpStore[cleanPhone];
     res.json({ success: true, message: "✅ تم تأكيد صحة رقم الهاتف بنجاح!" });
 });
 
-// ==========================================
-// 2. مسارات الحسابات والأمان
-// ==========================================
-
+// الحسابات
 app.post('/api/auth/register', async (req, res) => {
     try {
         const { name, phone, password, role, extraInfo } = req.body;
         if (!name || !phone || !password) return res.status(400).json({ success: false, message: "بيانات ناقصة!" });
-
         const db = readDB();
         if (db.users.find(u => u.phone === phone)) return res.status(400).json({ success: false, message: "رقم الهاتف مسجل مسبقاً!" });
 
@@ -182,12 +143,7 @@ app.post('/api/auth/register', async (req, res) => {
 
         db.users.push(newUser);
         writeDB(db);
-
-        res.status(201).json({
-            success: true,
-            isPending: !isApproved,
-            message: isApproved ? "تم إنشاء الحساب بنجاح!" : "تم تسجيل طلبك وهو قيد مراجعة الإدارة!"
-        });
+        res.status(201).json({ success: true, isPending: !isApproved, message: isApproved ? "تم إنشاء الحساب بنجاح!" : "تم تسجيل طلبك وهو قيد مراجعة الإدارة!" });
     } catch (err) {
         res.status(500).json({ success: false, message: "خطأ: " + err.message });
     }
@@ -197,18 +153,12 @@ app.post('/api/auth/login', async (req, res) => {
     try {
         const { phone, password } = req.body;
         const db = readDB();
-
         const user = db.users.find(u => u.phone === phone);
         if (!user || !(await bcrypt.compare(password, user.password))) {
             return res.status(400).json({ success: false, message: "رقم الهاتف أو كلمة المرور غير صحيحة." });
         }
-
         if ((user.role === 'restaurant' || user.role === 'driver') && user.isApproved !== true) {
-            return res.status(403).json({
-                success: false,
-                isPending: true,
-                message: "عذراً! حسابك لا يزال قيد المراجعة والتحقق من طرف إدارة زادلي ⏳"
-            });
+            return res.status(403).json({ success: false, isPending: true, message: "عذراً! حسابك لا يزال قيد المراجعة والتحقق من طرف إدارة زادلي ⏳" });
         }
 
         const token = jwt.sign({ id: user.id, name: user.name, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
@@ -262,10 +212,7 @@ app.post('/api/auth/google-login', async (req, res) => {
     }
 });
 
-// ==========================================
-// 3. المحفظة المالية وشحن BaridiMob
-// ==========================================
-
+// شحن المحفظة بـ BaridiMob
 app.post('/api/wallet/topup', (req, res) => {
     try {
         const { phone, amount, transactionId, receiptImage } = req.body;
@@ -304,10 +251,7 @@ app.get('/api/wallet/balance/:phone', (req, res) => {
     });
 });
 
-// ==========================================
-// 4. مسارات لوحة الإدارة (Admin)
-// ==========================================
-
+// الإدارة
 app.get('/api/admin/pending-users', (req, res) => {
     const db = readDB();
     res.json({ count: db.users.filter(u => u.isApproved === false).length, pendingUsers: db.users.filter(u => u.isApproved === false) });
@@ -344,10 +288,7 @@ app.put('/api/admin/approve-topup/:id', (req, res) => {
     res.json({ success: true, message: `تم شحن الرصيد بنجاح! 💳✅` });
 });
 
-// ==========================================
-// 5. المنيو والوجبات
-// ==========================================
-
+// المنيو
 app.get('/api/meals', (req, res) => {
     const db = readDB();
     if (!db.meals || db.meals.length === 0) {
@@ -385,45 +326,34 @@ app.post('/api/meals', (req, res) => {
 });
 
 // ==========================================
-// 6. الطلبات ومعادلة التسعير (300 د.ج / 600 د.ج وسقف 30 كم)
+// 6. الطلبات (توصيل زادلي حصراً + نسبة 15% دائمة)
 // ==========================================
 
 app.post('/api/orders', (req, res) => {
-    const { customerName, phone, mealName, address, totalPrice, restaurantPhone, deliveryType, distance } = req.body;
+    const { customerName, phone, mealName, address, totalPrice, restaurantPhone, distance } = req.body;
     const db = readDB();
 
     const rawMealPrice = parseInt(totalPrice) || 750;
     const dist = parseFloat(distance) || 3.0;
 
-    // 🛑 فحص سقف المسافة الأقصى (30 كم)
+    // فحص سقف المسافة 30 كم
     if (dist > 30) {
-        return res.status(400).json({
-            success: false,
-            message: "❌ المسافة تتجاوز 30 كم! خارج نطاق التوصيل لضمان جودة وحرارة الأكل."
-        });
+        return res.status(400).json({ success: false, message: "❌ المسافة تتجاوز 30 كم! خارج نطاق التوصيل." });
     }
 
-    // 🎯 تسعيرة التوصيل القطعية العادلة:
-    // حتى 10 كم 👈 300 د.ج (30 ألف)
-    // من 10 كم إلى 30 كم 👈 600 د.ج (60 ألف)
+    // تسعيرة التوصيل: أقل من 10 كم = 300 د.ج، من 10 إلى 30 كم = 600 د.ج
     const deliveryFee = (dist > 10) ? 600 : 300;
     const totalCashToCollect = rawMealPrice + deliveryFee;
 
-    // 🎯 الحسبة المالية المزدوجة:
-    // توصيل عمال المحل: 10% عمولة للمنصة، والمطعم يأخذ 90% + أجر التوصيل لعامله
-    // توصيل كباتن زادلي: 15% عمولة للمنصة و 85% للمطعم
-    const isSelfDelivery = (deliveryType === 'restaurant_fleet');
-    const commissionRate = isSelfDelivery ? 0.10 : 0.15;
-    const platformFromRestaurant = Math.round(rawMealPrice * commissionRate);
-    const restaurantNet = isSelfDelivery 
-        ? (rawMealPrice - platformFromRestaurant) + deliveryFee
-        : (rawMealPrice - platformFromRestaurant);
+    // 🎯 عمولة 15% دائمة للمنصة من ثمن الأكل، و 85% للمطعم
+    const platformCommission = Math.round(rawMealPrice * 0.15);
+    const restaurantNet = rawMealPrice - platformCommission;
 
     const pickupCode = Math.floor(1000 + Math.random() * 9000).toString();
 
     const newOrder = {
         orderId: db.orders.length + 1,
-        deliveryType: deliveryType || 'zadly_fleet',
+        deliveryType: 'zadly_fleet', // توصيل كباتن زادلي حصراً
         pickupCode: pickupCode,
         customerName,
         phone,
@@ -433,14 +363,13 @@ app.post('/api/orders', (req, res) => {
         totalPrice: `${totalCashToCollect} د.ج`,
         financials: {
             rawMealPrice: `${rawMealPrice} د.ج`,
-            restaurantNet: `${restaurantNet} د.ج`,
-            restaurantCommission: `${platformFromRestaurant} د.ج (نسبة ${(commissionRate * 100).toFixed(0)}%)`,
+            restaurantNet: `${restaurantNet} د.ج (85%)`,
+            restaurantCommission: `${platformCommission} د.ج (15%)`,
             deliveryFee: `${deliveryFee} د.ج`,
-            totalCash: `${totalCashToCollect} د.ج`,
-            isSelfDelivery: isSelfDelivery
+            totalCash: `${totalCashToCollect} د.ج`
         },
         restaurantPhone: restaurantPhone || "0550112233",
-        assignedDriver: isSelfDelivery ? { name: "عامل توصيل المطعم", phone: restaurantPhone || "0550112233" } : null,
+        assignedDriver: null,
         driverFinancials: null,
         status: "قيد التحضير في المطبخ 👨‍🍳",
         time: new Date().toLocaleTimeString('ar-DZ')
@@ -449,7 +378,7 @@ app.post('/api/orders', (req, res) => {
     db.orders.push(newOrder);
     writeDB(db);
 
-    res.status(201).json({ success: true, message: "تم تسجيل الطلب وحساب التسعيرة والمسافة بدقة!", order: newOrder });
+    res.status(201).json({ success: true, message: "تم تسجيل الطلب وحساب عمولة الـ 15% بدقة!", order: newOrder });
 });
 
 app.get('/api/orders', (req, res) => {
@@ -457,7 +386,6 @@ app.get('/api/orders', (req, res) => {
     res.json({ orders: db.orders });
 });
 
-// التحقق من كود الاستلام وحساب أجر ومستحقات السائق بدقة
 app.put('/api/orders/:id/pickup-verify', (req, res) => {
     const orderId = parseInt(req.params.id);
     const { enteredCode, driverName, driverPhone } = req.body;
@@ -473,10 +401,8 @@ app.put('/api/orders/:id/pickup-verify', (req, res) => {
     const driver = db.users.find(u => u.phone === driverPhone);
     const isFreeMonth = isDriverInFreeMonth(driver ? driver.createdAt : null);
 
-    // استخراج أجر التوصيل المسجل في الطلب (300 أو 600 د.ج)
     const deliveryFee = parseInt(order.financials.deliveryFee) || 300;
-    
-    // عمولة المنصة: 0% في الشهر الأول، و 10% بعد انقضاء الشهر الأول
+    // عمولة السائق: 0% في الشهر الأول، 10% بعد الشهر الأول
     const driverCommission = isFreeMonth ? 0 : Math.round(deliveryFee * 0.10);
     const driverNet = deliveryFee - driverCommission;
 
@@ -495,7 +421,7 @@ app.put('/api/orders/:id/pickup-verify', (req, res) => {
         success: true,
         message: isFreeMonth 
             ? `✅ تم تأكيد الكود! (عرض الشهر الأول: أرباحك ${deliveryFee} د.ج كاملة بدون عمولة للمنصة 🎉)` 
-            : `✅ تم تأكيد الكود! (أجرتك الصافية ${driverNet} د.ج بعد خصم 10% للمنصة)`,
+            : `✅ تم تأكيد الكود! (أجرتك الصافية ${driverNet} د.ج بعد خصم 10%)`,
         order
     });
 });
@@ -510,7 +436,6 @@ app.put('/api/orders/:id/status', (req, res) => {
 
     order.status = newStatus;
 
-    // عند اكتمال تسليم الوجبة بنجاح: خصم عمولة السائق من رصيد محفظته المشحونة مسبقاً
     if (newStatus.includes("تسليم") && order.driverFinancials) {
         const comm = parseInt(order.driverFinancials.driverCommission) || 0;
         if (comm > 0 && order.assignedDriver) {
@@ -525,9 +450,8 @@ app.put('/api/orders/:id/status', (req, res) => {
     res.json({ success: true, order });
 });
 
-// فحص جاهزية السيرفر
 app.get('/', (req, res) => {
-    res.json({ message: "سيرفر زادلي شغال بنظام التسعير القطعي (300/600 د.ج) ونظام SMS OTP والمحفظة الرقمية 🚀💰" });
+    res.json({ message: "سيرفر زادلي شغال بنسبة 15% للمطاعم وبأسطول كباتن زادلي حصراً 🚀🛵" });
 });
 
 app.listen(PORT, () => {
